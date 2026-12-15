@@ -121,36 +121,39 @@ pub fn inject(
         std.debug.print("[hauyne] dlopen=0x{x} dlsym=0x{x} pthread_create=0x{x} pthread_detach=0x{x}\n", .{ dlopen_addr, dlsym_addr, pthread_create_addr, pthread_detach_addr });
     }
 
-    if (ptrace_mod.ptrace(ptrace_mod.PTRACE_SEIZE, victim, 0, 0) < 0) return error.PtraceSeizeFailed;
+    {
+        if (ptrace_mod.ptrace(ptrace_mod.PTRACE_SEIZE, victim, 0, 0) < 0) return error.PtraceSeizeFailed;
+        defer _ = ptrace_mod.ptrace(ptrace_mod.PTRACE_DETACH, victim, 0, 0);
 
-    defer _ = ptrace_mod.ptrace(ptrace_mod.PTRACE_DETACH, victim, 0, 0);
+        if (ptrace_mod.ptrace(ptrace_mod.PTRACE_INTERRUPT, victim, 0, 0) < 0) return error.PtraceInterruptFailed;
 
-    if (ptrace_mod.ptrace(ptrace_mod.PTRACE_INTERRUPT, victim, 0, 0) < 0) return error.PtraceInterruptFailed;
+        var wstatus: c_int = 0;
+        if (ptrace_mod.waitpid(victim, &wstatus, 0) < 0) return error.WaitpidInterruptFailed;
 
-    var wstatus: c_int = 0;
-    if (ptrace_mod.waitpid(victim, &wstatus, 0) < 0) return error.WaitpidInterruptFailed;
+        const saved = try ptrace_mod.getRegs(victim);
+        if (debug) arch.printSavedRegs(saved);
 
-    const saved = try ptrace_mod.getRegs(victim);
-    if (debug) arch.printSavedRegs(saved);
+        const insn = try ptrace_mod.peekData(victim, arch.getPc(saved) - arch.syscall_insn_size);
+        if (!arch.checkSyscallOpcode(insn))
+            return error.InvalidSyscallOpcode;
 
-    const insn = try ptrace_mod.peekData(victim, arch.getPc(saved) - arch.syscall_insn_size);
-    if (!arch.checkSyscallOpcode(insn))
-        return error.InvalidSyscallOpcode;
+        try shim.validateInputs(so_path, payload_path, type_name, method_name);
 
-    try shim.validateInputs(so_path, payload_path, type_name, method_name);
+        errdefer ptrace_mod.setRegs(victim, saved) catch {};
 
-    const scratch = try bootstrapMmap(victim, saved);
-    if (debug) std.debug.print("[hauyne] scratch=0x{x}\n", .{scratch});
+        const scratch = try bootstrapMmap(victim, saved);
+        if (debug) std.debug.print("[hauyne] scratch=0x{x}\n", .{scratch});
 
-    const self_pid: i32 = @intCast(std.posix.system.getpid());
-    var page = shim.buildScratchPage(so_path, payload_path, type_name, method_name, dlopen_addr, dlsym_addr, pthread_create_addr, pthread_detach_addr, scratch, self_pid);
-    try ptrace_mod.writeMemory(victim, scratch, &page);
+        const self_pid: i32 = @intCast(std.posix.system.getpid());
+        var page = shim.buildScratchPage(so_path, payload_path, type_name, method_name, dlopen_addr, dlsym_addr, pthread_create_addr, pthread_detach_addr, scratch, self_pid);
+        try ptrace_mod.writeMemory(victim, scratch, &page);
 
-    try bootstrapMprotect(victim, saved, scratch + shim.CodePageOff, shim.ScratchSize - shim.CodePageOff, PROT_READ | PROT_EXEC);
+        try bootstrapMprotect(victim, saved, scratch + shim.CodePageOff, shim.ScratchSize - shim.CodePageOff, PROT_READ | PROT_EXEC);
 
-    try runVictimShim(victim, saved, scratch + shim.VictimShimOff);
+        try runVictimShim(victim, saved, scratch + shim.VictimShimOff);
 
-    try ptrace_mod.setRegs(victim, saved);
+        try ptrace_mod.setRegs(victim, saved);
+    }
 
     const timeout = timespec_t{ .sec = 5, .nsec = 0 };
     const sig = sigtimedwait(&mask, null, &timeout);
