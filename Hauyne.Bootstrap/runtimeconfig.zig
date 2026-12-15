@@ -40,17 +40,65 @@ fn detectVersion(out: []u8) ?Detected {
 }
 
 fn detectLinux(out: []u8) ?[]const u8 {
-    var maps_buf: [256 * 1024]u8 = undefined;
     const fd = std.posix.openat(std.posix.AT.FDCWD, "/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0) catch return null;
     defer _ = std.c.close(fd);
-    var total: usize = 0;
-    while (total < maps_buf.len) {
-        const n = std.posix.read(fd, maps_buf[total..]) catch return null;
-        if (n == 0) break;
-        total += n;
+
+    var buf: [8192]u8 = undefined;
+    var len: usize = 0;
+    var skipping_long_line = false;
+
+    var hostfxr_buf: [64]u8 = undefined;
+    var hostfxr_len: usize = 0;
+    const hostfxr_cap = @min(hostfxr_buf.len, out.len);
+
+    while (true) {
+        const n = std.posix.read(fd, buf[len..]) catch return null;
+        if (n == 0) {
+            if (!skipping_long_line and len > 0) {
+                if (extractVersion(buf[0..len], "/libcoreclr.so", '/', out)) |v| return v;
+                if (hostfxr_len == 0) {
+                    if (extractVersion(buf[0..len], "/libhostfxr.so", '/', hostfxr_buf[0..hostfxr_cap])) |v| {
+                        hostfxr_len = v.len;
+                    }
+                }
+            }
+            break;
+        }
+        len += n;
+
+        var start: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, buf[0..len], start, '\n')) |nl| {
+            if (skipping_long_line) {
+                skipping_long_line = false;
+            } else {
+                const line = buf[start..nl];
+                if (extractVersion(line, "/libcoreclr.so", '/', out)) |v| return v;
+                if (hostfxr_len == 0) {
+                    if (extractVersion(line, "/libhostfxr.so", '/', hostfxr_buf[0..hostfxr_cap])) |v| {
+                        hostfxr_len = v.len;
+                    }
+                }
+            }
+            start = nl + 1;
+        }
+
+        const rem = len - start;
+        if (skipping_long_line) {
+            len = 0;
+        } else if (rem == buf.len) {
+            skipping_long_line = true;
+            len = 0;
+        } else if (start > 0) {
+            std.mem.copyForwards(u8, buf[0..rem], buf[start..len]);
+            len = rem;
+        }
     }
-    return extractVersion(maps_buf[0..total], "/libcoreclr.so", '/', out) orelse
-        extractVersion(maps_buf[0..total], "/libhostfxr.so", '/', out);
+
+    if (hostfxr_len > 0) {
+        @memcpy(out[0..hostfxr_len], hostfxr_buf[0..hostfxr_len]);
+        return out[0..hostfxr_len];
+    }
+    return null;
 }
 
 fn detectWindows(out: []u8) ?[]const u8 {
