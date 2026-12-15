@@ -81,9 +81,13 @@ build_zig() {
             --prefix "$BIN_DIR/$target"
     done
 
+    has_target() {
+        [[ " ${ZIG_TARGETS[*]} " == *" $1 "* ]]
+    }
+
     link_canonical() {
         local target="$1"
-        [[ " ${ZIG_TARGETS[*]} " == *" $target "* ]] || return 0
+        has_target "$target" || return 0
 
         local bs_artifact inj_artifact
         bs_artifact="$(bootstrap_artifact_for "$target")"
@@ -92,9 +96,43 @@ build_zig() {
         ln -sfn "$target/$bs_artifact"  "$BIN_DIR/$bs_artifact"
         ln -sfn "$target/$inj_artifact" "$BIN_DIR/$inj_artifact"
     }
-    link_canonical x86_64-linux-gnu
+
+    local host_arch
+    case "$(uname -m)" in
+        x86_64|amd64)  host_arch="x86_64" ;;
+        aarch64|arm64) host_arch="aarch64" ;;
+        *)             host_arch="x86_64" ;;
+    esac
+
+    local linux_canonical=""
+    local cand
+    for cand in \
+        "${host_arch}-linux-gnu" \
+        "${host_arch}-linux-musl" \
+        x86_64-linux-gnu \
+        aarch64-linux-gnu \
+        x86_64-linux-musl \
+        aarch64-linux-musl
+    do
+        if has_target "$cand"; then
+            linux_canonical="$cand"
+            break
+        fi
+    done
+
+    if [[ -z "$linux_canonical" ]]; then
+        for cand in "${ZIG_TARGETS[@]}"; do
+            if [[ "$cand" == *linux* ]]; then
+                linux_canonical="$cand"
+                break
+            fi
+        done
+    fi
+
+    if [[ -n "$linux_canonical" ]]; then
+        link_canonical "$linux_canonical"
+    fi
     link_canonical x86_64-windows-gnu
-    link_canonical aarch64-linux-gnu
 }
 
 build_dotnet() {
