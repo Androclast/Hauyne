@@ -139,6 +139,8 @@ pub fn inject(
 
         try shim.validateInputs(so_path, payload_path, type_name, method_name);
 
+        errdefer ptrace_mod.setRegs(victim, saved) catch {};
+
         const scratch = try bootstrapMmap(victim, saved);
         if (debug) std.debug.print("[hauyne] scratch=0x{x}\n", .{scratch});
 
