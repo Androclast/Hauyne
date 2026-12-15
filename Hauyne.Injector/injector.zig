@@ -391,7 +391,7 @@ fn collectMatchesWindows(allocator: std.mem.Allocator, name: []const u8) ![]u32 
 }
 
 fn isDotNetProcess(io: std.Io, allocator: std.mem.Allocator, pid: u32, inaccessible: *usize) !bool {
-    if (is_windows) return isDotNetProcessWindows(pid);
+    if (is_windows) return isDotNetProcessWindows(allocator, pid);
     return isDotNetProcessLinux(io, allocator, pid, inaccessible);
 }
 
@@ -417,7 +417,7 @@ fn isDotNetProcessLinux(io: std.Io, allocator: std.mem.Allocator, pid: u32, inac
     return false;
 }
 
-fn isDotNetProcessWindows(pid: u32) bool {
+fn isDotNetProcessWindows(allocator: std.mem.Allocator, pid: u32) bool {
     const windows = std.os.windows;
 
     const PROCESS_QUERY_INFORMATION: windows.DWORD = 0x0400;
@@ -441,16 +441,30 @@ fn isDotNetProcessWindows(pid: u32) bool {
         .library_name = "psapi",
     });
 
-    var modules: [1024]?windows.HMODULE = undefined;
+    const elem_size = @sizeOf(?windows.HMODULE);
+    var stack_modules: [1024]?windows.HMODULE = undefined;
+    var heap_modules: ?[]?windows.HMODULE = null;
+    defer if (heap_modules) |m| allocator.free(m);
+
+    var mods: []?windows.HMODULE = &stack_modules;
     var needed: windows.DWORD = 0;
 
-    if (EnumProcessModules(handle, &modules, @sizeOf(@TypeOf(modules)), &needed) == .FALSE) return false;
+    if (EnumProcessModules(handle, mods.ptr, @intCast(mods.len * elem_size), &needed) == .FALSE) return false;
 
-    const count = needed / @sizeOf(?windows.HMODULE);
-    var i: usize = 0;
-    while (i < count) : (i += 1) {
+    if (needed > mods.len * elem_size) {
+        const want = needed / elem_size;
+        if (allocator.alloc(?windows.HMODULE, want)) |buf| {
+            heap_modules = buf;
+            mods = buf;
+            const byte_len = std.math.cast(windows.DWORD, mods.len * elem_size) orelse return false;
+            if (EnumProcessModules(handle, mods.ptr, byte_len, &needed) == .FALSE) return false;
+        } else |_| {}
+    }
+
+    const count = @min(needed / elem_size, mods.len);
+    for (mods[0..count]) |mod| {
         var name_buf: [260]u16 = undefined;
-        const len = GetModuleBaseNameW(handle, modules[i], &name_buf, 260);
+        const len = GetModuleBaseNameW(handle, mod, &name_buf, 260);
         if (len == 0) continue;
 
         var utf8_buf: [520]u8 = undefined;
