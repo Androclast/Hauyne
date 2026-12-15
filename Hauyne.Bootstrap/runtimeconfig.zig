@@ -172,7 +172,8 @@ fn writeWindows(config_buf: []t.CharT, content: []const u8) ?[*:0]const t.CharT 
 
     const path_ptr: [*:0]const u16 = @ptrCast(config_buf[0..total :0].ptr);
 
-    const handle = CreateFileW(path_ptr, GENERIC_WRITE, 0, null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null) orelse return null;
+    const handle = CreateFileW(path_ptr, GENERIC_WRITE, 0, null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
+    if (handle == std.os.windows.INVALID_HANDLE_VALUE) return null;
     defer _ = CloseHandle(handle);
 
     var written: u32 = 0;
@@ -203,7 +204,7 @@ extern "kernel32" fn CreateFileW(
     dwCreationDisposition: u32,
     dwFlagsAndAttributes: u32,
     hTemplateFile: ?*anyopaque,
-) callconv(.winapi) ?*anyopaque;
+) callconv(.winapi) *anyopaque;
 extern "kernel32" fn WriteFile(
     hFile: *anyopaque,
     lpBuffer: [*]const u8,

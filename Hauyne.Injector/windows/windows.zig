@@ -39,7 +39,8 @@ const MEM_RELEASE: DWORD = 0x8000;
 
 const PAGE_READWRITE: DWORD = 0x04;
 const PAGE_EXECUTE_READ: DWORD = 0x20;
-const WAIT_TIMEOUT: DWORD = 0x102;
+const WAIT_OBJECT_0: DWORD = 0x00000000;
+const WAIT_TIMEOUT: DWORD = 0x00000102;
 
 pub fn inject(
     allocator: std.mem.Allocator,
@@ -83,7 +84,10 @@ pub fn inject(
         MEM_COMMIT | MEM_RESERVE,
         PAGE_READWRITE,
     ) orelse return error.VirtualAllocExFailed;
-    defer _ = VirtualFreeEx(hProcess, remote, 0, MEM_RELEASE);
+    var remote_owned = true;
+    defer if (remote_owned) {
+        _ = VirtualFreeEx(hProcess, remote, 0, MEM_RELEASE);
+    };
 
     const remote_base: u64 = @intFromPtr(remote);
 
@@ -107,12 +111,19 @@ pub fn inject(
     const thread = CreateRemoteThread(hProcess, null, 0, @ptrFromInt(remote_base), null, 0, null) orelse
         return error.CreateRemoteThreadFailed;
     defer _ = CloseHandle(thread);
+    remote_owned = false;
 
-    if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT)
+    const wait_rc = WaitForSingleObject(thread, 5000);
+    if (wait_rc == WAIT_TIMEOUT)
         return error.PayloadTimeout;
+    if (wait_rc != WAIT_OBJECT_0)
+        return error.WaitForSingleObjectFailed;
+
+    remote_owned = true;
 
     var exit_code: DWORD = 0;
-    _ = GetExitCodeThread(thread, &exit_code);
+    if (GetExitCodeThread(thread, &exit_code) == .FALSE)
+        return error.GetExitCodeThreadFailed;
     return exit_code == 0;
 }
 

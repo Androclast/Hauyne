@@ -25,16 +25,21 @@ pub fn litCharT(comptime s: [:0]const u8) [*:0]const CharT {
 pub fn appendLog(log_path: []const u8, msg: []const u8) void {
     if (is_windows) {
         const CC = std.builtin.CallingConvention.c;
-        const CreateFileW = @extern(*const fn ([*:0]const u16, u32, u32, ?*anyopaque, u32, u32, ?*anyopaque) callconv(CC) ?*anyopaque, .{ .name = "CreateFileW", .library_name = "kernel32" });
-        const WriteFile = @extern(*const fn (*anyopaque, [*]const u8, u32, ?*u32, ?*anyopaque) callconv(CC) i32, .{ .name = "WriteFile", .library_name = "kernel32" });
-        const SetFilePointer = @extern(*const fn (*anyopaque, i32, ?*i32, u32) callconv(CC) u32, .{ .name = "SetFilePointer", .library_name = "kernel32" });
-        const CloseHandle = @extern(*const fn (*anyopaque) callconv(CC) i32, .{ .name = "CloseHandle", .library_name = "kernel32" });
+        const HANDLE = std.os.windows.HANDLE;
+        const INVALID_HANDLE_VALUE = std.os.windows.INVALID_HANDLE_VALUE;
+        const FILE_SHARE_READ: u32 = 0x00000001;
+        const FILE_SHARE_WRITE: u32 = 0x00000002;
+        const CreateFileW = @extern(*const fn ([*:0]const u16, u32, u32, ?*anyopaque, u32, u32, ?*anyopaque) callconv(CC) HANDLE, .{ .name = "CreateFileW", .library_name = "kernel32" });
+        const WriteFile = @extern(*const fn (HANDLE, [*]const u8, u32, ?*u32, ?*anyopaque) callconv(CC) i32, .{ .name = "WriteFile", .library_name = "kernel32" });
+        const SetFilePointer = @extern(*const fn (HANDLE, i32, ?*i32, u32) callconv(CC) u32, .{ .name = "SetFilePointer", .library_name = "kernel32" });
+        const CloseHandle = @extern(*const fn (HANDLE) callconv(CC) i32, .{ .name = "CloseHandle", .library_name = "kernel32" });
 
         var path_w: [512]u16 = undefined;
         if (log_path.len >= path_w.len) return;
         for (log_path, 0..) |c, i| path_w[i] = c;
         path_w[log_path.len] = 0;
-        const h = CreateFileW(@ptrCast(&path_w), 0x40000000, 0, null, 4, 0x80, null) orelse return;
+        const h = CreateFileW(@ptrCast(&path_w), 0x40000000, FILE_SHARE_READ | FILE_SHARE_WRITE, null, 4, 0x80, null);
+        if (h == INVALID_HANDLE_VALUE) return;
         defer _ = CloseHandle(h);
         _ = SetFilePointer(h, 0, null, 2);
         var written: u32 = 0;
